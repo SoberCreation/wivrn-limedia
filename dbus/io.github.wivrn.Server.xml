@@ -79,5 +79,22 @@
 			<arg type="s" name="where"/>
 			<arg type="s" name="message"/>
 		</signal>
+
+		<!-- PC settings, keys and rules in docs/pc-settings.md -->
+		<method name="SetSettings">
+			<arg type="a{sv}" name="Values" direction="in"/>
+			<arg type="as" name="AppliedLive" direction="out"/>
+			<arg type="as" name="NextSession" direction="out"/>
+		</method>
+		<!-- an empty list resets every key -->
+		<method name="ResetSettings">
+			<arg type="as" name="Keys" direction="in"/>
+		</method>
+		<method name="RestartSession"/>
+
+		<property name="PcSettings"            type="a{sv}" access="read"/>
+		<property name="EffectiveSettings"     type="a{sv}" access="read"/>
+		<property name="PendingRestart"        type="b" access="read"/>
+		<property name="HeadsetSettings"       type="a{sv}" access="read"/>
 	</interface>
 </node>
