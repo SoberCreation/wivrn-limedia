@@ -29,11 +29,15 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 namespace wivrn
 {
+
+// A D-Bus value: 'u', 'd', or monostate for any other type
+using pc_value = std::variant<std::monostate, uint32_t, double>;
 
 // A field that is not set means that the headset decides
 struct pc_settings
@@ -47,6 +51,12 @@ struct pc_settings
 
 	bool operator==(const pc_settings &) const = default;
 
+	// The keys that are set
+	std::map<std::string, pc_value> values() const;
+
+	// Whether a change of this key applies to a running session
+	static bool is_live(std::string_view key);
+
 	// Override the headset's values with the PC's
 	void apply(from_headset::headset_info_packet & info) const;
 
@@ -59,8 +69,7 @@ struct pc_settings
 class pc_settings_store
 {
 public:
-	// A D-Bus value: 'u', 'd', or monostate for any other type
-	using value = std::variant<std::monostate, uint32_t, double>;
+	using value = pc_value;
 
 	struct error
 	{
@@ -80,6 +89,17 @@ public:
 
 	pc_settings get() const;
 
+	// Reads the file again. The Monado process has its own copy of the store
+	// and does not see the changes the main process makes.
+	void reload();
+
+	// The headset's own values, without the PC's, so that a key can be given
+	// back to the headset
+	from_headset::headset_info_packet headset_info() const;
+	from_headset::settings_changed headset_settings() const;
+	void set_headset_info(const from_headset::headset_info_packet & info);
+	void set_headset_settings(const from_headset::settings_changed & settings);
+
 	// Both are all or nothing: on error, neither the settings nor the file change
 	std::optional<error> set(const std::map<std::string, value> & values, std::span<const float> available_refresh_rates);
 	// An empty list resets every key
@@ -91,6 +111,11 @@ private:
 	mutable std::mutex mutex;
 	const std::filesystem::path path;
 	pc_settings settings;
+	from_headset::headset_info_packet headset{};
 };
+
+// The store of this server, loaded on first use. The Monado process inherits a
+// copy of it when it is forked.
+pc_settings_store & server_pc_settings();
 
 } // namespace wivrn

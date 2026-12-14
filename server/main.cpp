@@ -35,6 +35,7 @@
 #include "driver/wivrn_connection.h"
 #include "exit_codes.h"
 #include "ipc_server_cb.h"
+#include "pc_settings.h"
 #include "protocol_version.h"
 #include "start_application.h"
 #include "start_systemd_unit.h"
@@ -50,6 +51,7 @@
 #include <CLI/CLI.hpp>
 #include <avahi-glib/glib-watch.h>
 #include <chrono> // IWYU pragma: keep
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -232,6 +234,11 @@ std::optional<active_runtime> runtime_setter;
 std::optional<avahi_publisher> publisher;
 std::optional<sleep_inhibitor> inhibitor;
 
+// Rates of the last headset that connected
+std::vector<float> available_refresh_rates;
+// What the running session uses, as reported by the Monado process
+std::optional<wivrn::from_headset::headset_info_packet> session_info;
+
 gboolean headset_connected(gint fd, GIOCondition condition, gpointer user_data);
 void stop_listening();
 void on_headset_info_packet(const wivrn::from_headset::headset_info_packet & info);
@@ -242,6 +249,49 @@ void start_publishing();
 void stop_publishing();
 
 void update_fsm();
+
+GVariant * to_dbus(const std::map<std::string, pc_value> & values)
+{
+	GVariantBuilder builder;
+	g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
+	for (const auto & [key, value]: values)
+	{
+		if (auto u = std::get_if<uint32_t>(&value))
+			g_variant_builder_add(&builder, "{sv}", key.c_str(), g_variant_new_uint32(*u));
+		else if (auto d = std::get_if<double>(&value))
+			g_variant_builder_add(&builder, "{sv}", key.c_str(), g_variant_new_double(*d));
+	}
+	return g_variant_builder_end(&builder);
+}
+
+// PcSettings, EffectiveSettings and PendingRestart, gdbus signals the changes
+void expose_pc_settings_on_dbus()
+{
+	const auto pc = server_pc_settings().get();
+	wivrn_server_set_pc_settings(dbus_server, to_dbus(pc.values()));
+
+	pc_settings effective;
+	bool pending_restart = false;
+	if (server_watch != 0 and session_info)
+	{
+		const auto & info = *session_info;
+		if (info.settings.bitrate_bps != 0)
+			effective.bitrate_bps = info.settings.bitrate_bps;
+		effective.preferred_refresh_rate = info.settings.preferred_refresh_rate;
+		effective.minimum_refresh_rate = info.settings.minimum_refresh_rate;
+		effective.fps_divider = info.settings.fps_divider;
+		effective.body_parts = info.settings.enabled_body_parts;
+		if (info.render_eye_width != 0)
+			effective.foveation_strength = std::round(1000 * (1 - double(info.stream_eye_width) / info.render_eye_width)) / 1000;
+
+		// The stream size the next session would use
+		auto next = server_pc_settings().headset_info();
+		pc.apply(next);
+		pending_restart = next.stream_eye_width != info.stream_eye_width or next.stream_eye_height != info.stream_eye_height;
+	}
+	wivrn_server_set_effective_settings(dbus_server, to_dbus(effective.values()));
+	wivrn_server_set_pending_restart(dbus_server, pending_restart);
+}
 
 void start_server(configuration config)
 {
@@ -301,6 +351,7 @@ void start_server(configuration config)
 		server_watch = g_child_watch_add(server_pid, [](pid_t, int status, void *) {
 			wivrn_server_set_session_running(dbus_server, false);
 			display_child_status(status, "Server");
+			session_info.reset();
 			g_source_remove(server_watch);
 			if (server_kill_watch)
 				g_source_remove(server_kill_watch);
@@ -308,6 +359,7 @@ void start_server(configuration config)
 			server_watch = 0;
 			server_kill_watch = 0;
 
+			expose_pc_settings_on_dbus();
 			update_fsm(); }, nullptr);
 	}
 
@@ -317,6 +369,10 @@ void start_server(configuration config)
 
 void kill_server()
 {
+	// Already stopping, after RestartSession
+	if (server_kill_watch != 0)
+		return;
+
 	wivrn_ipc_socket_main_loop->send(to_monado::stop{});
 
 	// Send SIGTERM after 1s if it is still running
@@ -526,10 +582,19 @@ gboolean control_received(gint fd, GIOCondition condition, gpointer user_data)
 			                   on_headset_info_packet(info);
 			                   inhibitor.emplace();
 			                   wivrn_server_set_headset_connected(dbus_server, true);
+			                   // Not from a Monado process that just exited
+			                   if (server_watch != 0)
+				                   session_info = info;
+			                   expose_pc_settings_on_dbus();
 		                   },
 		                   [&](const wivrn::from_headset::settings_changed & settings) {
 			                   wivrn_server_set_preferred_refresh_rate(dbus_server, settings.preferred_refresh_rate);
 			                   wivrn_server_set_bitrate(dbus_server, settings.bitrate_bps);
+			                   if (session_info)
+			                   {
+				                   session_info->settings = settings;
+				                   expose_pc_settings_on_dbus();
+			                   }
 		                   },
 		                   [&](const wivrn::from_headset::start_app & request) {
 			                   const auto & apps = list_applications();
@@ -738,11 +803,92 @@ gboolean on_handle_set_client_tab(WivrnServer * skeleton, GDBusMethodInvocation 
 	return G_SOURCE_CONTINUE;
 }
 
-void on_bitrate(WivrnServer * server, const GParamSpec * pspec, gpointer data)
+// Publishes a change the store has saved, and tells the running session
+void pc_settings_changed()
 {
-	auto bitrate = wivrn_server_get_bitrate(server);
-	if (bitrate > 0)
-		wivrn_ipc_socket_main_loop->send(to_monado::set_bitrate{bitrate});
+	expose_pc_settings_on_dbus();
+
+	// Without a session, the saved file is enough
+	if (server_watch != 0)
+		wivrn_ipc_socket_main_loop->send(to_monado::set_pc_settings{});
+}
+
+void return_pc_settings_error(GDBusMethodInvocation * invocation, const pc_settings_store::error & error)
+{
+	const char * name = error.type == pc_settings_store::error::kind::save_failed
+	                            ? "io.github.wivrn.Server.SaveFailed"
+	                            : "io.github.wivrn.Server.InvalidSetting";
+	g_dbus_method_invocation_return_dbus_error(invocation, name, error.message.c_str());
+}
+
+gboolean on_handle_set_settings(WivrnServer * skeleton, GDBusMethodInvocation * invocation, gpointer user_data)
+{
+	GVariant * args = g_dbus_method_invocation_get_parameters(invocation);
+
+	std::map<std::string, pc_value> values;
+	GVariantIter * iter;
+	const char * key;
+	GVariant * value;
+	g_variant_get(args, "(a{sv})", &iter);
+	while (g_variant_iter_loop(iter, "{&sv}", &key, &value))
+	{
+		if (g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32))
+			values[key] = uint32_t(g_variant_get_uint32(value));
+		else if (g_variant_is_of_type(value, G_VARIANT_TYPE_DOUBLE))
+			values[key] = g_variant_get_double(value);
+		else
+			values[key] = std::monostate{};
+	}
+	g_variant_iter_free(iter);
+
+	if (auto error = server_pc_settings().set(values, available_refresh_rates))
+	{
+		return_pc_settings_error(invocation, *error);
+		return G_SOURCE_CONTINUE;
+	}
+	pc_settings_changed();
+
+	std::vector<const char *> applied_live;
+	std::vector<const char *> next_session;
+	for (const auto & [name, _]: values)
+	{
+		bool live = server_watch != 0 and pc_settings::is_live(name);
+		(live ? applied_live : next_session).push_back(name.c_str());
+	}
+	applied_live.push_back(nullptr);
+	next_session.push_back(nullptr);
+
+	wivrn_server_complete_set_settings(skeleton, invocation, applied_live.data(), next_session.data());
+	return G_SOURCE_CONTINUE;
+}
+
+gboolean on_handle_reset_settings(WivrnServer * skeleton, GDBusMethodInvocation * invocation, gpointer user_data)
+{
+	GVariant * args = g_dbus_method_invocation_get_parameters(invocation);
+
+	char ** c_keys;
+	g_variant_get(args, "(^as)", &c_keys);
+	std::vector<std::string> keys(c_keys, c_keys + g_strv_length(c_keys));
+	g_strfreev(c_keys);
+
+	if (auto error = server_pc_settings().reset(keys))
+	{
+		return_pc_settings_error(invocation, *error);
+		return G_SOURCE_CONTINUE;
+	}
+	pc_settings_changed();
+
+	wivrn_server_complete_reset_settings(skeleton, invocation);
+	return G_SOURCE_CONTINUE;
+}
+
+gboolean on_handle_restart_session(WivrnServer * skeleton, GDBusMethodInvocation * invocation, gpointer user_data)
+{
+	if (server_watch != 0 and server_kill_watch == 0)
+		kill_server();
+
+	wivrn_server_complete_restart_session(skeleton, invocation);
+	return G_SOURCE_CONTINUE;
 }
 
 void on_json_configuration(WivrnServer * server, const GParamSpec * pspec, gpointer data)
@@ -795,6 +941,7 @@ void on_headset_info_packet(const wivrn::from_headset::headset_info_packet & inf
 	GVariant * value_refresh_rates = g_variant_new("ad", builder);
 	g_variant_builder_unref(builder);
 	wivrn_server_set_available_refresh_rates(dbus_server, value_refresh_rates);
+	available_refresh_rates = info.available_refresh_rates;
 
 	wivrn_server_set_preferred_refresh_rate(dbus_server, info.settings.preferred_refresh_rate);
 
@@ -875,6 +1022,13 @@ void on_name_acquired(GDBusConnection * connection, const gchar * name, gpointer
 	}
 
 	g_signal_connect(dbus_server, "handle-set-client-tab", G_CALLBACK(on_handle_set_client_tab), NULL);
+	g_signal_connect(dbus_server, "handle-set-settings", G_CALLBACK(on_handle_set_settings), NULL);
+	g_signal_connect(dbus_server, "handle-reset-settings", G_CALLBACK(on_handle_reset_settings), NULL);
+	g_signal_connect(dbus_server, "handle-restart-session", G_CALLBACK(on_handle_restart_session), NULL);
+
+	expose_pc_settings_on_dbus();
+	// Empty until the headset reports its own values
+	wivrn_server_set_headset_settings(dbus_server, to_dbus({}));
 
 	wivrn_server_set_steam_command(dbus_server, steam_command().c_str());
 
@@ -894,7 +1048,6 @@ void on_name_acquired(GDBusConnection * connection, const gchar * name, gpointer
 	expose_known_keys_on_dbus();
 
 	g_signal_connect(dbus_server, "notify::json-configuration", G_CALLBACK(on_json_configuration), NULL);
-	g_signal_connect(dbus_server, "notify::bitrate", G_CALLBACK(on_bitrate), NULL);
 
 	g_dbus_interface_skeleton_export(G_DBUS_INTERFACE_SKELETON(dbus_server),
 	                                 connection,

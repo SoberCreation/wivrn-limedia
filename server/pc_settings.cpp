@@ -140,6 +140,22 @@ pc_settings load(const std::filesystem::path & path)
 
 } // namespace
 
+std::map<std::string, pc_value> pc_settings::values() const
+{
+	std::map<std::string, pc_value> result;
+	for_each_key([&](const char * key, auto member) {
+		if (this->*member)
+			result.emplace(key, *(this->*member));
+	});
+	return result;
+}
+
+bool pc_settings::is_live(std::string_view key)
+{
+	// The stream size is fixed when the session starts
+	return key != "foveation_strength";
+}
+
 void pc_settings::apply(from_headset::headset_info_packet & info) const
 {
 	override_settings(*this, info.settings, info.available_refresh_rates);
@@ -172,6 +188,42 @@ pc_settings pc_settings_store::get() const
 {
 	std::lock_guard lock(mutex);
 	return settings;
+}
+
+void pc_settings_store::reload()
+{
+	std::lock_guard lock(mutex);
+	settings = load(path);
+}
+
+from_headset::headset_info_packet pc_settings_store::headset_info() const
+{
+	std::lock_guard lock(mutex);
+	return headset;
+}
+
+from_headset::settings_changed pc_settings_store::headset_settings() const
+{
+	std::lock_guard lock(mutex);
+	return headset.settings;
+}
+
+void pc_settings_store::set_headset_info(const from_headset::headset_info_packet & info)
+{
+	std::lock_guard lock(mutex);
+	headset = info;
+}
+
+void pc_settings_store::set_headset_settings(const from_headset::settings_changed & settings_changed)
+{
+	std::lock_guard lock(mutex);
+	headset.settings = settings_changed;
+}
+
+pc_settings_store & server_pc_settings()
+{
+	static pc_settings_store store;
+	return store;
 }
 
 std::optional<pc_settings_store::error> pc_settings_store::set(const std::map<std::string, value> & values, std::span<const float> available_refresh_rates)
