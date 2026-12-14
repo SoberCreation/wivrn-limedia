@@ -25,6 +25,7 @@
 
 #include <spdlog/spdlog.h>
 #include <uni_algo/case.h>
+#include <utility>
 
 void scenes::stream::process_packets()
 {
@@ -167,6 +168,13 @@ void scenes::stream::operator()(to_headset::application_icon && icon)
 void scenes::stream::operator()(to_headset::running_applications && apps)
 {
 	*running_applications.lock() = std::move(apps);
+}
+
+void scenes::stream::operator()(to_headset::settings_push &&)
+{
+	static bool logged = false;
+	if (not std::exchange(logged, true))
+		spdlog::info("Settings push received from the server, not applied yet");
 }
 
 void scenes::stream::start_application(std::string appid)

@@ -40,7 +40,8 @@
 namespace wivrn
 {
 
-static constexpr int protocol_revision = 2;
+// Unique to the wivrn-limedia fork, so that it never matches stock WiVRn
+static constexpr int protocol_revision = 1002;
 
 enum class device_id : uint8_t
 {
@@ -970,6 +971,42 @@ struct running_applications
 	std::vector<application> applications;
 };
 
+// Settings chosen on the PC, keys as in docs/pc-settings.md.
+// A field without a value means the headset decides.
+struct settings_push
+{
+	struct codec_choice
+	{
+		// empty means automatic
+		std::optional<video_codec> codec;
+	};
+
+	std::optional<uint32_t> bitrate_bps;
+	std::optional<double> preferred_refresh_rate; // 0 means automatic
+	std::optional<double> minimum_refresh_rate;
+	std::optional<uint32_t> fps_divider;
+	std::optional<double> foveation_strength;
+	std::optional<uint32_t> body_parts; // from_headset::body_part_mask bits
+
+	std::optional<double> resolution_scale;
+	std::optional<codec_choice> codec;
+	std::optional<uint32_t> bit_depth;
+	std::optional<bool> forward_keyboard;
+	std::optional<bool> forward_mouse;
+	std::optional<bool> forward_gamepad;
+	std::optional<bool> foveation_override;
+	std::optional<double> foveation_pitch; // radians
+	std::optional<double> foveation_distance; // metres
+	std::optional<uint32_t> supersampling;
+	std::optional<uint32_t> sharpening;
+	std::optional<bool> high_power_mode;
+	std::optional<bool> microphone;
+	std::optional<bool> hand_tracking;
+	std::optional<bool> eye_gaze;
+	std::optional<bool> face_tracking;
+	std::optional<bool> body_tracking;
+};
+
 using packets = std::variant<
         crypto_handshake,
         pin_check_2,
@@ -988,7 +1025,8 @@ using packets = std::variant<
         stream_tab_change,
         application_list,
         application_icon,
-        running_applications>;
+        running_applications,
+        settings_push>;
 } // namespace to_headset
 } // namespace wivrn
 
