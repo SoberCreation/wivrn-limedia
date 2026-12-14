@@ -1,0 +1,75 @@
+# The fork's only workflow: the Linux headset client, built as in the
+# "Steam Frame" job of Build.yml. See docs/fork-ci.md.
+name: Fork client
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - limedia
+      - 'ci/**'
+
+permissions:
+  contents: read
+
+jobs:
+  frame-client:
+    name: Headset client (${{ matrix.decoder }})
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: registry.gitlab.steamos.cloud/steamrt/steamrt4/sdk/arm64:4.0.20260805.254769
+    continue-on-error: ${{ matrix.allow-failure }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - decoder: v4l2
+            allow-failure: false
+            packages: ''
+            cmake-args: ''
+          - decoder: ffmpeg
+            allow-failure: true
+            packages: libavcodec-dev libavutil-dev libswscale-dev
+            cmake-args: -DWIVRN_USE_V4L2=OFF
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Apt dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes librsvg2-bin npm ${{ matrix.packages }}
+
+    - name: Install dependencies
+      run: |
+        wget https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-arm64.deb
+        sudo dpkg --install KTX-Software-4.4.2-Linux-arm64.deb
+        npm install --global @gltf-transform/cli@4.1.1
+
+    - name: Configure CMake
+      run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        cmake -B "$GITHUB_WORKSPACE/build" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DWIVRN_CSS=images/wivrn-nightly.css \
+          -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/cmake-fetch" \
+          -DCMAKE_INSTALL_PREFIX=/usr \
+          --preset frame \
+          ${{ matrix.cmake-args }}
+
+    - name: Build
+      run: |
+        cd "$GITHUB_WORKSPACE/build"
+        DESTDIR="$GITHUB_WORKSPACE/install" ninja install
+
+    - name: Archive
+      uses: actions/upload-artifact@v7
+      with:
+        name: wivrn-frame-client-${{ matrix.decoder }}
+        path: install
+        if-no-files-found: error
+        retention-days: 30
