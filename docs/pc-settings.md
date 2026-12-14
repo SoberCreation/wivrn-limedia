@@ -17,6 +17,8 @@ The PC **owns** a key once it has set it. For an owned key the PC's value is use
 
 "Live" keys change a running session. "Next session" keys take effect when a new session starts (see `RestartSession`).
 
+After `codec`, `bit_depth` or `body_tracking` changed (set or reset) while a session is running, the server refuses a headset that reconnects to that session. The caller must then call `RestartSession`.
+
 Step 1 keys work with any headset client of the same protocol version, and need only the server. Step 2 keys also need the headset client built from this fork.
 
 | Key | D-Bus type | Range or allowed values | Default: the headset decides | Applies | Step |
@@ -29,7 +31,7 @@ Step 1 keys work with any headset client of the same protocol version, and need 
 | `body_parts` | `u` | bit mask 0 to 255: 1 chest, 2 left elbow, 4 right elbow, 8 hip, 16 left knee, 32 right knee, 64 left foot, 128 right foot. No effect with HTC trackers | (all on) | live | 1 |
 | `resolution_scale` | `d` | 0.5 to 3.5. Render size relative to the headset's recommended size. The headset menu stops at 1.5 unless its extended settings are on | (1.2) | next session | 2 |
 | `codec` | `s` | `auto`, `h264`, `h265`, `av1`. The server configuration's `encoder` codec, if set, wins | (`auto`) | next session | 2 |
-| `bit_depth` | `u` | 8 or 10. The server configuration's `bit-depth`, if set, wins. 8 is used if the codec or an encoder cannot do 10 | (10) | next session | 2 |
+| `bit_depth` | `u` | 8 or 10. Only used when the codec is forced to `h265` or `av1`, by `codec` or the headset's own setting; with `auto` or `h264` it is ignored and the server picks 10 if every encoder can, else 8. The server configuration's `bit-depth`, if set, wins. 8 is used if the codec or an encoder cannot do 10 | (10) | next session | 2 |
 | `forward_keyboard` | `b` | needs `hid-forwarding` in the server configuration | (false) | live | 2 |
 | `forward_mouse` | `b` | needs `hid-forwarding` in the server configuration | (false) | live | 2 |
 | `forward_gamepad` | `b` | the virtual gamepad device on the PC needs `hid-forwarding` in the server configuration | (false) | live | 2 |
@@ -116,7 +118,7 @@ A server without PC settings support does not have these four properties.
 | Is a session running? | property `SessionRunning`: true from the moment the server starts Monado until Monado exits |
 | Is video streaming? | both `HeadsetConnected` and `SessionRunning` are true |
 
-A session can run with no headset connected: after a disconnect, Monado stays up while an OpenXR application is still connected to it. In that state, live keys are reported in `AppliedLive` and are in use when the headset reconnects.
+A session can run with no headset connected: after a disconnect, Monado stays up while an OpenXR application is still connected to it. In that state, live keys are reported in `AppliedLive` and are in use when the headset reconnects. That reconnect is refused if `codec`, `bit_depth` or `body_tracking` changed since the session started; the caller must then call `RestartSession`.
 
 ## Starting and stopping the server
 
