@@ -19,6 +19,10 @@ application_launcher
 EOF
 }
 
+_wivrnctl_keys() {
+    echo "bitrate_bps preferred_refresh_rate minimum_refresh_rate fps_divider foveation_strength body_parts resolution_scale codec bit_depth forward_keyboard forward_mouse forward_gamepad foveation_override foveation_pitch foveation_distance supersampling sharpening high_power_mode microphone hand_tracking eye_gaze face_tracking body_tracking"
+}
+
 _wivrnctl()
 {
     local cur prev cmd
@@ -30,7 +34,7 @@ _wivrnctl()
     # Global options
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W \
-            "--help pair unpair rename list-paired stop-server disconnect tab" \
+            "--help pair unpair rename list-paired stop-server disconnect tab settings set reset status restart-session" \
             -- "$cur") )
         return
     fi
@@ -82,7 +86,23 @@ _wivrnctl()
                 -- "$cur") )
             ;;
 
-        stop-server|disconnect)
+        set)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+            elif (( COMP_CWORD % 2 == 0 )); then
+                COMPREPLY=( $(compgen -W "$(_wivrnctl_keys)" -- "$cur") )
+            fi
+            ;;
+
+        reset)
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "$(_wivrnctl_keys)" -- "$cur") )
+            fi
+            ;;
+
+        stop-server|disconnect|settings|status|restart-session)
             COMPREPLY=( $(compgen -W \
                 "-h --help" \
                 -- "$cur") )

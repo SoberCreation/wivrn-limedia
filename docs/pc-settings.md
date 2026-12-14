@@ -109,6 +109,20 @@ Values have the same types as in the key table.
 
 A server without PC settings support does not have these four properties.
 
+## `wivrnctl`
+
+| Command | What it does |
+|---|---|
+| `wivrnctl settings` | lists every key with the PC's value (`PcSettings`) and the value in effect (`EffectiveSettings`) |
+| `wivrnctl set KEY VALUE...` | `SetSettings`, with one or more pairs. Booleans are `true`, `false`, `on`, `off`, `1` or `0` |
+| `wivrnctl reset [KEY...]` | `ResetSettings`. Without a key, every key is reset |
+| `wivrnctl status` | server running, headset connected, session running, pending restart |
+| `wivrnctl restart-session` | `RestartSession` |
+
+For example: `wivrnctl set bitrate_bps 100000000 foveation_override true`.
+
+With a server that has no PC settings support, these commands print an error and exit with status 1. `status` still answers when no server is running.
+
 ## State of the server
 
 | Question | How to tell |
