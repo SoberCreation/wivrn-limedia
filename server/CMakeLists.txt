@@ -101,6 +101,7 @@ if (WIVRN_BUILD_SERVER)
 			avahi_publisher.cpp
 			hostname.cpp
 			main.cpp
+			pc_settings.cpp
 			sleep_inhibitor.cpp
 			start_application.cpp
 			start_systemd_unit.cpp
@@ -290,6 +291,11 @@ if (WIVRN_BUILD_SERVER)
 		DESTINATION lib/firewalld/services)
 
 	install(TARGETS wivrn-server)
+
+	if (WIVRN_BUILD_TEST)
+		add_executable(pc-settings-test pc_settings_test.cpp pc_settings.cpp)
+		target_link_libraries(pc-settings-test PRIVATE wivrn-common wivrn-common-base nlohmann_json::nlohmann_json)
+	endif()
 endif()
 
 if (WIVRN_BUILD_SERVER_LIBRARY)
