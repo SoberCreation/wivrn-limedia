@@ -442,3 +442,13 @@ if(ANDROID)
     set(CPACK_APK_JAVA_SOURCE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/java")
     include(CPack)
 endif()
+
+##############################################################################
+# Test of the settings the PC owns
+#
+if (WIVRN_BUILD_TEST AND NOT ANDROID)
+    add_executable(configuration-test test/configuration_test.cpp configuration.cpp utils/json_string.cpp)
+    target_include_directories(configuration-test PRIVATE .)
+    target_link_libraries(configuration-test PRIVATE $<TARGET_PROPERTY:wivrn,LINK_LIBRARIES>)
+    target_compile_definitions(configuration-test PRIVATE $<TARGET_PROPERTY:wivrn,COMPILE_DEFINITIONS>)
+endif()
