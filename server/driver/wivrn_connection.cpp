@@ -19,6 +19,7 @@
 
 #include "wivrn_connection.h"
 #include "configuration.h"
+#include "pc_settings.h"
 #include "protocol_version.h"
 #include "secrets.h"
 #include "smp.h"
@@ -39,6 +40,7 @@ static void handle_event_from_main_loop(to_monado::stop) {}
 static void handle_event_from_main_loop(to_monado::disconnect) {}
 static void handle_event_from_main_loop(to_monado::set_bitrate) {}
 static void handle_event_from_main_loop(wivrn::to_headset::stream_tab_change) {}
+static void handle_event_from_main_loop(to_monado::set_pc_settings) {}
 
 static std::string clean_key(std::string key)
 {
@@ -273,6 +275,13 @@ void wivrn::wivrn_connection::init(std::stop_token stop_token, std::function<voi
 	control.send(to_headset::handshake{.stream_port = port});
 
 	info_packet = std::get<from_headset::headset_info_packet>(receive(10s).first);
+
+	// The PC's settings go over the headset's, on the first connection and on
+	// reconnections
+	auto & pc_settings = server_pc_settings();
+	pc_settings.reload();
+	pc_settings.set_headset_info(info_packet);
+	pc_settings.get().apply(info_packet);
 
 	active = true;
 

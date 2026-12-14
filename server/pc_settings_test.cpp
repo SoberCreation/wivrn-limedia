@@ -312,6 +312,40 @@ static void test_save_load(const std::filesystem::path & dir)
 	CHECK(store.get() == pc_settings{});
 }
 
+static void test_server_state(const std::filesystem::path & dir)
+{
+	std::cout << "values, reload and the headset's own values\n";
+
+	CHECK(pc_settings{}.values().empty());
+	const auto values = pc_settings{.bitrate_bps = 30'000'000, .foveation_strength = 0.5}.values();
+	CHECK(values.size() == 2);
+	CHECK(values.at("bitrate_bps") == value{30'000'000u});
+	CHECK(values.at("foveation_strength") == value{0.5});
+
+	CHECK(pc_settings::is_live("bitrate_bps"));
+	CHECK(not pc_settings::is_live("foveation_strength"));
+
+	// What another process saved
+	pc_settings_store store(dir / "reload.json");
+	pc_settings_store other(dir / "reload.json");
+	CHECK(not other.set({{"fps_divider", 2u}}, rates));
+	CHECK(store.get() == pc_settings{});
+	store.reload();
+	CHECK(store.get().fps_divider == 2);
+	CHECK(not other.reset({}));
+	store.reload();
+	CHECK(store.get() == pc_settings{});
+
+	store.set_headset_info(headset_info());
+	CHECK(store.headset_info().stream_eye_width == 1000);
+	CHECK(store.headset_settings().bitrate_bps == 50'000'000);
+	auto changed = headset_settings();
+	changed.bitrate_bps = 60'000'000;
+	store.set_headset_settings(changed);
+	CHECK(store.headset_settings().bitrate_bps == 60'000'000);
+	CHECK(store.headset_info().stream_eye_width == 1000);
+}
+
 int main(int argc, char ** argv)
 {
 	const auto dir = std::filesystem::absolute(argc > 1 ? argv[1] : ".") / "pc-settings-test";
@@ -323,6 +357,7 @@ int main(int argc, char ** argv)
 	test_apply();
 	test_ranges(dir);
 	test_save_load(dir);
+	test_server_state(dir);
 
 	std::cout << checks << " checks, " << failures << " failures\n";
 	return failures ? EXIT_FAILURE : EXIT_SUCCESS;

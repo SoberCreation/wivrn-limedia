@@ -25,9 +25,11 @@
 #include "configuration.h"
 #include "driver/app_pacer.h"
 #include "driver/xrt_cast.h"
+#include "pc_settings.h"
 #include "server/ipc_server.h"
 #include "utils/load_icon.h"
 #include "utils/method.h"
+#include "utils/overloaded.h"
 #include "utils/scoped_lock.h"
 #include "utils/wivrn_trace.h"
 
@@ -508,15 +510,38 @@ void wivrn_session::operator()(from_headset::headset_info_packet &&)
 	U_LOG_W("unexpected headset info packet, ignoring");
 }
 
-void wivrn_session::operator()(const from_headset::settings_changed & settings)
+void wivrn_session::operator()(const from_headset::settings_changed & headset)
 {
-	*this->settings.lock() = settings;
+	// The headset's own values are kept apart, the session uses them with the
+	// PC's values over them
+	auto & pc_settings = server_pc_settings();
+	const float previous_headset_rate = pc_settings.headset_settings().preferred_refresh_rate;
+	pc_settings.set_headset_settings(headset);
+	auto settings = headset;
+	pc_settings.get().merge(settings, headset_info.available_refresh_rates);
+
+	float previous_rate;
+	{
+		// Locked so that the compositor sees the frame rate and divider change together
+		auto locked = this->settings.lock();
+		previous_rate = locked->preferred_refresh_rate;
+		float display_rate = settings.preferred_refresh_rate;
+		// Automatic: the display keeps its rate, the divider may have changed
+		if (display_rate == 0)
+			display_rate = compositor.get_framerate() * locked->fps_divider;
+		*locked = settings;
+		compositor.set_framerate(display_rate / settings.fps_divider);
+	}
 
 	if (settings.bitrate_bps != 0)
 		compositor.set_bitrate(settings.bitrate_bps);
 
-	if (settings.preferred_refresh_rate != 0)
-		compositor.set_framerate(settings.preferred_refresh_rate / settings.fps_divider);
+	// Change the display rate if the PC changed it, or if the headset changed
+	// it away from the PC's
+	const float rate = settings.preferred_refresh_rate;
+	const float display_rate = headset.preferred_refresh_rate != previous_headset_rate ? headset.preferred_refresh_rate : previous_rate;
+	if (rate != 0 and rate != display_rate and std::ranges::contains(headset_info.available_refresh_rates, rate))
+		send_control(to_headset::refresh_rate_change{.hz = rate});
 
 	if (not settings.mirror_gamepad and uinput_handler)
 		uinput_handler->destroy_gamepad();
@@ -1039,7 +1064,7 @@ struct refresh_rate_adjuster
 		return true;
 	}
 
-	void adjust(wivrn_connection & cnx)
+	void adjust(wivrn_connection & cnx, float current)
 	{
 		auto locked = settings.lock();
 		if (locked->preferred_refresh_rate != 0 or info.available_refresh_rates.size() < 2)
@@ -1055,7 +1080,9 @@ struct refresh_rate_adjuster
 			if (rate > locked->minimum_refresh_rate and rate < app_rate * (rate == last ? 1. : 0.9))
 				requested = rate;
 		}
-		if (requested != last)
+		// The current rate differs from the last request after the PC or the
+		// headset set a fixed rate and went back to automatic
+		if (requested != last or requested != current)
 		{
 			U_LOG_I("requesting refresh rate: %.0f (app rate %.1f)", requested, app_rate);
 			cnx.send_control(to_headset::refresh_rate_change{.hz = requested});
@@ -1071,12 +1098,26 @@ struct refresh_rate_adjuster
 
 void wivrn_session::run_net(std::stop_token stop)
 {
+	// Also handles the request from the main process that has no member of its own
+	utils::overloaded visitor{
+	        [this](to_monado::set_pc_settings &&) {
+		        server_pc_settings().reload();
+		        (*this)(server_pc_settings().headset_settings());
+	        },
+	        [this](auto && packet) {
+		        (*this)(std::forward<decltype(packet)>(packet));
+	        },
+	};
+
+	// The PC's settings may have changed since the headset connected
+	(*this)(server_pc_settings().headset_settings());
+
 	resume_session();
 	while (not stop.stop_requested())
 	{
 		try
 		{
-			connection->poll(*this, 20);
+			connection->poll(visitor, 20);
 
 			if (uinput_handler)
 			{
@@ -1140,7 +1181,7 @@ void wivrn_session::run_worker(std::stop_token stop)
 							compositor.request_display_refresh_rate(0);
 					}
 					if (compositor.get_requested_refresh_rate() == 0)
-						refresh.adjust(*connection);
+						refresh.adjust(*connection, compositor.get_framerate());
 				}
 				if (do_control)
 					control.resolve(compositor.get_frame_duration(), tracking_latency);
@@ -1315,7 +1356,7 @@ void wivrn_session::reconnect(std::stop_token stop)
 			// update headset info
 
 			headset_info.settings = info.settings;
-			(*this)(headset_info.settings);
+			(*this)(server_pc_settings().headset_settings());
 
 			headset_info.language = info.language;
 			headset_info.country = info.country;
