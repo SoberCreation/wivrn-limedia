@@ -27,6 +27,7 @@
 #include <functional>
 #include <magic_enum.hpp>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -126,29 +127,55 @@ std::optional<T> read_value(simdjson::simdjson_result<simdjson::dom::element> va
 }
 
 // build a field for a plain member: bool / float / integral / std::string / enum,
-// optionally wrapped in std::optional (only written when set)
+// optionally wrapped in std::optional (only written when set).
+// For a setting the PC can own, headset_value is where the headset's own value is kept.
 template <typename T>
-config_field scalar(const char * key, T configuration::* member)
+config_field scalar(const char * key, T configuration::* member, std::optional<T> configuration::* headset_value = nullptr)
 {
 	return {
-	        .save = [key, member](std::ostream & json, const configuration & c) {
+	        .save = [key, member, headset_value](std::ostream & json, const configuration & c) {
+		        const T & value = headset_value and c.*headset_value ? *(c.*headset_value) : c.*member;
 		        if constexpr (is_optional_v<T>)
 		        {
-			        if (c.*member)
+			        if (value)
 			        {
 				        json << ",\"" << key << "\":";
-				        write_value(json, *(c.*member));
+				        write_value(json, *value);
 			        }
 		        }
 		        else
 		        {
 			        json << ",\"" << key << "\":";
-			        write_value(json, c.*member);
+			        write_value(json, value);
 		        } },
 	        .load = [key, member](simdjson::dom::element root, configuration & c) {
 		        if (auto v = read_value<typename remove_optional<T>::type>(root[key]))
 			        c.*member = *v; },
 	};
+}
+
+// Write the PC's value, keeping the headset's own one the first time.
+// Without a PC value, give the headset's own value back.
+template <typename T>
+void override_setting(std::set<std::string_view> & owned_keys,
+                      std::string_view key,
+                      T & value,
+                      std::optional<T> & headset_value,
+                      const std::optional<T> & pc_value)
+{
+	if (pc_value)
+	{
+		if (not headset_value)
+			headset_value = value;
+		value = *pc_value;
+		owned_keys.insert(key);
+	}
+	else if (headset_value)
+	{
+		value = *headset_value;
+		headset_value.reset();
+		owned_keys.erase(key);
+	}
 }
 } // namespace
 
@@ -315,8 +342,8 @@ configuration::configuration(xr::system & system, xr::session & session, const s
 const std::vector<config_field> & configuration::config_fields()
 {
 	static const std::vector<config_field> fields = {
-	        scalar("resolution_scale", &configuration::resolution_scale),
-	        scalar("bitrate_bps", &configuration::bitrate_bps),
+	        scalar("resolution_scale", &configuration::resolution_scale, &configuration::own_resolution_scale),
+	        scalar("bitrate_bps", &configuration::bitrate_bps, &configuration::own_bitrate_bps),
 	        scalar("enable_stream_gui", &configuration::enable_stream_gui),
 	        scalar("app_list_view", &configuration::app_list_view),
 	        scalar("app_icon_size", &configuration::app_icon_size),
@@ -329,25 +356,25 @@ const std::vector<config_field> & configuration::config_fields()
 	        scalar("passthrough_enabled", &configuration::passthrough_enabled),
 	        scalar("passthrough_boundary_enabled", &configuration::passthrough_boundary_enabled),
 	        scalar("mic_unprocessed_audio", &configuration::mic_unprocessed_audio),
-	        scalar("forward_keyboard", &configuration::forward_keyboard),
-	        scalar("forward_mouse", &configuration::forward_mouse),
-	        scalar("forward_gamepad", &configuration::forward_gamepad),
+	        scalar("forward_keyboard", &configuration::forward_keyboard, &configuration::own_forward_keyboard),
+	        scalar("forward_mouse", &configuration::forward_mouse, &configuration::own_forward_mouse),
+	        scalar("forward_gamepad", &configuration::forward_gamepad, &configuration::own_forward_gamepad),
 	        scalar("emulated_gamepad", &configuration::emulated_gamepad),
 	        scalar("virtual_keyboard_layout", &configuration::virtual_keyboard_layout),
-	        scalar("override_foveation_enable", &configuration::override_foveation_enable),
-	        scalar("override_foveation_pitch", &configuration::override_foveation_pitch),
-	        scalar("override_foveation_distance", &configuration::override_foveation_distance),
+	        scalar("override_foveation_enable", &configuration::override_foveation_enable, &configuration::own_override_foveation_enable),
+	        scalar("override_foveation_pitch", &configuration::override_foveation_pitch, &configuration::own_override_foveation_pitch),
+	        scalar("override_foveation_distance", &configuration::override_foveation_distance, &configuration::own_override_foveation_distance),
 	        scalar("first_run", &configuration::first_run),
 	        scalar("locale", &configuration::locale),
 	        scalar("environment_model", &configuration::environment_model),
-	        scalar("high_power_mode", &configuration::high_power_mode),
-	        scalar("fps_divider", &configuration::fps_divider),
+	        scalar("high_power_mode", &configuration::high_power_mode, &configuration::own_high_power_mode),
+	        scalar("fps_divider", &configuration::fps_divider, &configuration::own_fps_divider),
 	        scalar("extended_config", &configuration::extended_config),
-	        scalar("preferred_refresh_rate", &configuration::preferred_refresh_rate),
-	        scalar("minimum_refresh_rate", &configuration::minimum_refresh_rate),
-	        scalar("stream_scale", &configuration::stream_scale),
-	        scalar("codec", &configuration::codec),
-	        scalar("bit_depth", &configuration::bit_depth),
+	        scalar("preferred_refresh_rate", &configuration::preferred_refresh_rate, &configuration::own_preferred_refresh_rate),
+	        scalar("minimum_refresh_rate", &configuration::minimum_refresh_rate, &configuration::own_minimum_refresh_rate),
+	        scalar("stream_scale", &configuration::stream_scale, &configuration::own_stream_scale),
+	        scalar("codec", &configuration::codec, &configuration::own_codec),
+	        scalar("bit_depth", &configuration::bit_depth, &configuration::own_bit_depth),
 	        scalar("usb_network", &configuration::usb_network),
 	        scalar("height_offset_standing", &configuration::height_offset_standing),
 	        scalar("height_offset_seated", &configuration::height_offset_seated),
@@ -390,10 +417,11 @@ void configuration::save()
 		f.save(json, *this);
 
 	// nested object
-	json << ",\"openxr_post_processing\":{\"super_sampling\":" << openxr_post_processing.super_sampling;
-	json << ",\"sharpening\":" << openxr_post_processing.sharpening << "}";
+	json << ",\"openxr_post_processing\":{\"super_sampling\":" << own_super_sampling.value_or(openxr_post_processing.super_sampling);
+	json << ",\"sharpening\":" << own_sharpening.value_or(openxr_post_processing.sharpening) << "}";
 
 	{
+		const auto mask = own_body_part_mask.value_or(body_part_mask);
 		bool first = true;
 		json << ",\"body_parts\": {";
 		for (const auto & [b, name]: magic_enum::enum_entries<wivrn::from_headset::body_part_mask>())
@@ -401,16 +429,112 @@ void configuration::save()
 			if (not first)
 				json << ",";
 			first = false;
-			json << '"' << name << "\":" << std::boolalpha << bool(body_part_mask & std::to_underlying(b));
+			json << '"' << name << "\":" << std::boolalpha << bool(mask & std::to_underlying(b));
 		}
 		json << "}";
 	}
 
 	// feature flags, keyed by enum name
 	for (auto & [key, value]: features)
-		json << "," << key << ":" << std::boolalpha << value;
+	{
+		auto it = own_features.find(key);
+		const bool headset_value = it == own_features.end() ? value : it->second.value_or(value);
+		json << "," << key << ":" << std::boolalpha << headset_value;
+	}
 
 	json << "}";
+}
+
+void configuration::apply_remote(const wivrn::to_headset::settings_push & push)
+{
+	std::lock_guard lock(mutex);
+
+	auto apply = [this](std::string_view key, auto & value, auto & headset_value, const auto & pc_value) {
+		using T = std::remove_reference_t<decltype(value)>;
+		std::optional<T> converted;
+		if (pc_value)
+			converted.emplace(*pc_value);
+		override_setting(owned_keys, key, value, headset_value, converted);
+	};
+
+	apply("bitrate_bps", bitrate_bps, own_bitrate_bps, push.bitrate_bps);
+	apply("preferred_refresh_rate", preferred_refresh_rate, own_preferred_refresh_rate, push.preferred_refresh_rate);
+	apply("fps_divider", fps_divider, own_fps_divider, push.fps_divider);
+	apply("body_parts", body_part_mask, own_body_part_mask, push.body_parts);
+	apply("resolution_scale", resolution_scale, own_resolution_scale, push.resolution_scale);
+	apply("bit_depth", bit_depth, own_bit_depth, push.bit_depth);
+	apply("forward_keyboard", forward_keyboard, own_forward_keyboard, push.forward_keyboard);
+	apply("forward_mouse", forward_mouse, own_forward_mouse, push.forward_mouse);
+	apply("forward_gamepad", forward_gamepad, own_forward_gamepad, push.forward_gamepad);
+	apply("foveation_override", override_foveation_enable, own_override_foveation_enable, push.foveation_override);
+	apply("foveation_pitch", override_foveation_pitch, own_override_foveation_pitch, push.foveation_pitch);
+	apply("foveation_distance", override_foveation_distance, own_override_foveation_distance, push.foveation_distance);
+	apply("high_power_mode", high_power_mode, own_high_power_mode, push.high_power_mode);
+
+	// 0 means no minimum
+	std::optional<std::optional<float>> minimum;
+	if (push.minimum_refresh_rate)
+	{
+		minimum.emplace();
+		if (*push.minimum_refresh_rate > 0)
+			*minimum = *push.minimum_refresh_rate;
+	}
+	override_setting(owned_keys, "minimum_refresh_rate", minimum_refresh_rate, own_minimum_refresh_rate, minimum);
+
+	// the strength is 1 minus the ratio of stream size to render size
+	std::optional<std::optional<float>> scale;
+	if (push.foveation_strength)
+		scale.emplace(float(1 - *push.foveation_strength));
+	override_setting(owned_keys, "foveation_strength", stream_scale, own_stream_scale, scale);
+
+	// an empty codec means automatic
+	std::optional<std::optional<wivrn::video_codec>> chosen_codec;
+	if (push.codec)
+		chosen_codec.emplace(push.codec->codec);
+	override_setting(owned_keys, "codec", codec, own_codec, chosen_codec);
+
+	// 0 off, 1 normal, 2 quality
+	auto layer_flag = [](const std::optional<uint32_t> & level, XrCompositionLayerSettingsFlagsFB normal, XrCompositionLayerSettingsFlagsFB quality) {
+		std::optional<XrCompositionLayerSettingsFlagsFB> flag;
+		if (level)
+			flag = *level == 1 ? normal : *level == 2 ? quality
+			                                          : 0;
+		return flag;
+	};
+	override_setting(owned_keys,
+	                 "supersampling",
+	                 openxr_post_processing.super_sampling,
+	                 own_super_sampling,
+	                 layer_flag(push.supersampling, XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SUPER_SAMPLING_BIT_FB, XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB));
+	override_setting(owned_keys,
+	                 "sharpening",
+	                 openxr_post_processing.sharpening,
+	                 own_sharpening,
+	                 layer_flag(push.sharpening, XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB, XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB));
+
+	for (auto [f, key, pc_value]: {
+	             std::tuple(feature::microphone, "microphone", push.microphone),
+	             std::tuple(feature::hand_tracking, "hand_tracking", push.hand_tracking),
+	             std::tuple(feature::eye_gaze, "eye_gaze", push.eye_gaze),
+	             std::tuple(feature::face_tracking, "face_tracking", push.face_tracking),
+	             std::tuple(feature::body_tracking, "body_tracking", push.body_tracking),
+	     })
+	{
+		// don't add an entry for a feature that was never touched
+		if (pc_value or own_features[f])
+			override_setting(owned_keys, key, features[f], own_features[f], pc_value);
+	}
+}
+
+void configuration::clear_remote()
+{
+	apply_remote({});
+}
+
+std::set<std::string_view> configuration::remote_keys() const
+{
+	std::lock_guard lock(mutex);
+	return owned_keys;
 }
 
 void configuration::set_stream_scale(float val)

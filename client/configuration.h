@@ -26,8 +26,10 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <simdjson.h>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 #include <openxr/openxr.h>
@@ -146,6 +148,31 @@ private:
 	float height_offset_seated = default_height_offset_seated;
 	posture default_posture = posture::standing;
 
+	// The headset's own values of the settings the PC currently owns, set by
+	// apply_remote(). save() writes these instead of the values in use.
+	std::optional<uint32_t> own_bitrate_bps;
+	std::optional<float> own_preferred_refresh_rate;
+	std::optional<std::optional<float>> own_minimum_refresh_rate;
+	std::optional<uint32_t> own_fps_divider;
+	std::optional<std::optional<float>> own_stream_scale;
+	std::optional<std::underlying_type_t<wivrn::from_headset::body_part_mask>> own_body_part_mask;
+	std::optional<float> own_resolution_scale;
+	std::optional<std::optional<wivrn::video_codec>> own_codec;
+	std::optional<uint8_t> own_bit_depth;
+	std::optional<bool> own_forward_keyboard;
+	std::optional<bool> own_forward_mouse;
+	std::optional<bool> own_forward_gamepad;
+	std::optional<bool> own_override_foveation_enable;
+	std::optional<float> own_override_foveation_pitch;
+	std::optional<float> own_override_foveation_distance;
+	std::optional<XrCompositionLayerSettingsFlagsFB> own_super_sampling;
+	std::optional<XrCompositionLayerSettingsFlagsFB> own_sharpening;
+	std::optional<bool> own_high_power_mode;
+	std::map<feature, std::optional<bool>> own_features;
+
+	// keys of docs/pc-settings.md, string literals
+	std::set<std::string_view> owned_keys;
+
 	// table of scalar settings shared by save()/load(); non-scalar settings are explicit
 	static const std::vector<config_field> & config_fields();
 
@@ -154,6 +181,15 @@ public:
 	configuration(xr::system &, xr::session &, const std::filesystem::path &);
 
 	void save();
+
+	// Use the values the PC has set until clear_remote(). A push is the whole set of
+	// keys the PC owns: a key it does not set goes back to the headset's own value.
+	// Does not save, and does not check the values against what the headset supports.
+	void apply_remote(const wivrn::to_headset::settings_push &);
+	// Give every setting back to the headset
+	void clear_remote();
+	// Keys of docs/pc-settings.md the PC currently owns
+	std::set<std::string_view> remote_keys() const;
 
 	void set_stream_scale(float);
 	float get_stream_scale() const;
