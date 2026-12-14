@@ -82,6 +82,55 @@ _wivrnctl_tab(){
         '*::tab:_wivrn_tabs'
 }
 
+(( $+functions[_wivrnctl_settings] )) ||
+_wivrnctl_settings(){
+    _arguments \
+        '(-)'{-h,--help}'[Print help]'
+}
+
+(( $+functions[_wivrnctl_status] )) ||
+_wivrnctl_status(){
+    _arguments \
+        '(-)'{-h,--help}'[Print help]'
+}
+
+(( $+functions[_wivrnctl_restart-session] )) ||
+_wivrnctl_restart-session(){
+    _arguments \
+        '(-)'{-h,--help}'[Print help]'
+}
+
+(( $+functions[_wivrnctl_set] )) ||
+_wivrnctl_set(){
+    _arguments \
+        '(-)'{-h,--help}'[Print help]' \
+        '*::setting:_wivrn_settings'
+}
+
+(( $+functions[_wivrnctl_reset] )) ||
+_wivrnctl_reset(){
+    _arguments \
+        '(-)'{-h,--help}'[Print help]' \
+        '*:setting:_wivrn_setting_keys'
+}
+
+(( $+functions[_wivrn_setting_keys] )) ||
+_wivrn_setting_keys() {
+  local -a keys
+  keys=(bitrate_bps preferred_refresh_rate minimum_refresh_rate fps_divider foveation_strength body_parts resolution_scale codec bit_depth forward_keyboard forward_mouse forward_gamepad foveation_override foveation_pitch foveation_distance supersampling sharpening high_power_mode microphone hand_tracking eye_gaze face_tracking body_tracking)
+  _describe -t keys 'setting' keys
+}
+
+(( $+functions[_wivrn_settings] )) ||
+_wivrn_settings() {
+  # keys and values alternate
+  if ((CURRENT % 2)); then
+    _wivrn_setting_keys
+  else
+    _message 'value'
+  fi
+}
+
 (( $+functions[_wivrnctl_tabs] )) ||
 _wivrn_tabs() {
   local -a tabs
@@ -121,6 +170,11 @@ _wivrnctl_commands(){
          'stop-server:Stop wivrn-server process'
          'disconnect:Disconnect headset'
          'tab:Show or set current tab on headset'
+         'settings:List the settings of the PC and the values in effect'
+         'set:Set stream settings from the PC'
+         'reset:Let the headset decide settings again'
+         'status:Show the state of the server'
+         'restart-session:Restart the session to apply pending settings'
     )
 
     if ((CURRENT == 1)); then
